@@ -1,0 +1,65 @@
+rules_version = '2';
+
+// Regras de segurança do Firestore do Veredito.
+// Publique em: Firebase Console > Firestore Database > Regras (cole tudo e clique em Publicar).
+//
+// Como o jogo guarda os dados:
+//   salas/{CÓDIGO}             estado público da sala. Só o anfitrião (quem criou) grava.
+//   salas/{CÓDIGO}/priv/{id}   ficha secreta de cada jogador, cifrada. Só o anfitrião grava.
+//   salas/{CÓDIGO}/jog/{uid}   presença e ações de cada jogador. Cada um grava só o seu.
+// Todos entram com login anônimo (Authentication > Método de login > Anônimo).
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // Todo documento do jogo é { j: texto JSON } (a sala também leva hu = id do anfitrião).
+    function okBody(maxSize, fields) {
+      return request.resource.data.keys().hasOnly(fields)
+        && request.resource.data.j is string
+        && request.resource.data.j.size() <= maxSize;
+    }
+
+    match /salas/{code} {
+      // Ninguém consegue listar as salas: só abre quem sabe o código.
+      allow get: if signedIn();
+      allow list: if false;
+
+      allow create: if signedIn()
+        && code.matches('^[A-Z]{4}$')
+        && okBody(500000, ['j', 'hu'])
+        && request.resource.data.hu == request.auth.uid;
+
+      allow update: if signedIn()
+        && resource.data.hu == request.auth.uid
+        && okBody(500000, ['j', 'hu'])
+        && request.resource.data.hu == request.auth.uid;
+
+      allow delete: if signedIn() && resource.data.hu == request.auth.uid;
+
+      function isHost() {
+        return get(/databases/$(database)/documents/salas/$(code)).data.hu == request.auth.uid;
+      }
+
+      // Fichas secretas: o conteúdo vai cifrado para a chave de cada jogador.
+      match /priv/{pid} {
+        allow get: if signedIn();
+        allow list: if false;
+        allow create, update: if signedIn() && isHost() && okBody(30000, ['j']);
+        allow delete: if signedIn() && isHost();
+      }
+
+      // Presença: cada aparelho grava só o próprio documento, e só numa sala que existe.
+      match /jog/{uid} {
+        allow read: if signedIn();
+        allow create, update: if signedIn()
+          && uid == request.auth.uid
+          && exists(/databases/$(database)/documents/salas/$(code))
+          && okBody(20000, ['j']);
+        allow delete: if signedIn() && uid == request.auth.uid;
+      }
+    }
+  }
+}
